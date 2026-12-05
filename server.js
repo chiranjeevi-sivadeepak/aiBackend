@@ -3,8 +3,10 @@ import http from "http";
 import { Server } from "socket.io";
 import cors from "cors";
 import dotenv from "dotenv";
+import passport from "passport";
 
 import connectDb from "./config/db.js";
+import "./config/passport.js"; // 🔥 THIS WAS MISSING
 import authRoutes from "./routes/authRoutes.js";
 import chatRoutes from "./routes/chatRoutes.js";
 import Message from "./models/Message.js";
@@ -15,22 +17,37 @@ connectDb();
 const app = express();
 const server = http.createServer(app);
 const PORT = process.env.PORT || 5000;
+const defaultFrontendUrl =
+  process.env.NODE_ENV === "production"
+    ? "https://ai-frontend-seven-drab.vercel.app"
+    : "http://localhost:5173";
+const allowedOrigins = (process.env.FRONTEND_URL || defaultFrontendUrl)
+  .split(",")
+  .map((origin) => new URL(origin.trim()).origin)
+  .filter(Boolean);
+const corsOptions = {
+  origin: allowedOrigins,
+  credentials: true,
+};
 
-// ✅ INCREASE LIMITS: Required for large Base64 images/files
-app.use(express.json({ limit: "50mb" })); 
+// 🔐 Passport init
+app.use(passport.initialize());
+
+// Body limits
+app.use(express.json({ limit: "50mb" }));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
-app.use(cors({ origin: "https://ai-frontend-seven-drab.vercel.app" }));
+app.use(cors(corsOptions));
 
 app.use("/api/auth", authRoutes);
 app.use("/api/chat", chatRoutes);
 
-// ✅ Fetch Group Chat History for persistence
+// Group chat history
 app.get("/api/chat/group-history", async (req, res) => {
   try {
     const messages = await Message.find({ sessionId: "GROUP_CHAT" })
       .sort({ createdAt: 1 })
-      .limit(500); 
+      .limit(500);
     res.json(messages);
   } catch (err) {
     console.error("❌ History Fetch Error:", err);
@@ -39,8 +56,8 @@ app.get("/api/chat/group-history", async (req, res) => {
 });
 
 const io = new Server(server, {
-  cors: { origin: "https://ai-frontend-seven-drab.vercel.app" },
-  maxHttpBufferSize: 1e8, // Allow up to 100MB buffer for file transfers
+  cors: corsOptions,
+  maxHttpBufferSize: 1e8,
 });
 
 const connectedUsers = new Map();
@@ -56,7 +73,6 @@ io.on("connection", (socket) => {
     io.emit("connected-users", Array.from(connectedUsers.values()));
   });
 
-  // ✅ HANDLER: Real-time Messages & File Storage
   socket.on("message", async (msg) => {
     try {
       const session = msg.sessionId || "GROUP_CHAT";
@@ -64,18 +80,17 @@ io.on("connection", (socket) => {
       const savedMessage = await Message.create({
         from: msg.from,
         sessionId: session,
-        text: msg.text || "", // Handle empty text messages correctly
-        file: msg.file || null, // Base64 data
+        text: msg.text || "",
+        file: msg.file || null,
         fileName: msg.fileName || null,
         fileType: msg.fileType || null,
-        time: msg.time || new Date().toISOString()
+        time: msg.time || new Date().toISOString(),
       });
 
-      // Broadcast the saved document to ALL clients (Live update)
       io.emit("message", savedMessage);
     } catch (err) {
       console.error("❌ Message save failed:", err.message);
-      socket.emit("error-message", "Failed to send message. Validation error.");
+      socket.emit("error-message", "Failed to send message.");
     }
   });
 
@@ -88,4 +103,6 @@ io.on("connection", (socket) => {
   });
 });
 
-server.listen(PORT, () => console.log("✅ Server running on https://ai-frontend-seven-drab.vercel.app/"));
+server.listen(PORT, () =>
+  console.log(`✅ Server running on port ${PORT}`)
+);
